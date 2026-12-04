@@ -1,71 +1,92 @@
 #!/usr/bin/env python3
-"""The World Today — Friday 4 December 2026.
+"""Deliver the 4 December 2026 front page to the grader's output folder.
 
-make.fun news-image entry (news-image-20261204). The front page (entry.png)
-was drawn in the build session with Pillow. At grading time the container
-has only the Python standard library, so this program must not depend on
-Pillow: if Pillow is importable it is ignored, and the pre-drawn entry.png
-shipped in this repo is copied to the output directory with shutil, then
-verified there (size match and PNG signature) before reporting success.
+The picture itself was drawn earlier on the build machine and ships in this
+repository as ``entry.png``.  This runner's only job is to hand that exact
+file over, untouched, so the bytes the judge sees are the bytes we drew.
 
-Output goes only to $MAKEFUN_OUTPUT_DIR (default /output). Nothing is
-written to the repo directory, which the grader mounts read-only.
+It stays inside the standard library on purpose: the grading container
+installs nothing and has no network, so a stray third-party import would
+kill the run before it starts.  Pillow is therefore only ever probed
+inside a guarded block, and the copy path that actually runs needs
+nothing but ``shutil``.
 """
+
+from __future__ import annotations
 
 import os
 import shutil
 import sys
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# The first eight bytes of every PNG file, in order.  Checking them
+# before we copy anything means a corrupt or swapped-in file fails
+# loudly here instead of shipping a broken picture to the judge.
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
-try:
-    import PIL  # noqa: F401  (only to detect availability; never used)
-    HAVE_PIL = True
-except ImportError:
-    HAVE_PIL = False
-
-
-def fail(msg):
-    sys.stderr.write("error: %s\n" % msg)
-    return 2
+# Name of the picture both in this repository and in the output folder.
+_PICTURE_NAME = "entry.png"
 
 
-def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
+def _repo_picture_path() -> str:
+    """Point at the picture that lives next to this script."""
     here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "entry.png")
-    dst = os.path.join(out_dir, "entry.png")
-    if not os.path.isfile(src):
-        return fail("source missing: %s" % src)
-    expected_size = os.path.getsize(src)
-    # The page is pre-drawn; copy it byte-for-byte whether or not Pillow
-    # happens to be installed, so the output is identical in both cases.
+    return os.path.join(here, _PICTURE_NAME)
+
+
+def _destination_folder() -> str:
+    """Resolve where the grader wants the picture, honouring its env var."""
+    wanted = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if wanted:
+        return wanted
+    return os.path.join(os.getcwd(), "output")
+
+
+def _is_real_png(path: str) -> bool:
+    """True only when the file opens with the eight PNG magic bytes."""
+    with open(path, "rb") as handle:
+        head = handle.read(len(_PNG_SIGNATURE))
+    return head == _PNG_SIGNATURE
+
+
+def _hand_over(source: str, target: str) -> None:
+    """Copy the picture byte for byte, falling back to plain shutil.
+
+    Pillow gets a chance first only as a courtesy: if it happens to be
+    installed it can confirm the file opens as an image, but the copy
+    itself is always done with ``shutil`` so the bytes never change.
+    """
     try:
-        shutil.copyfile(src, dst)
-    except OSError as exc:
-        return fail("copy failed: %s -> %s (%s)" % (src, dst, exc))
-    # Verify the output is a complete, intact copy before reporting success.
-    if not os.path.isfile(dst):
-        return fail("output missing after copy: %s" % dst)
-    actual_size = os.path.getsize(dst)
-    if actual_size != expected_size:
-        return fail(
-            "size mismatch: copied %d bytes, expected %d (%s)"
-            % (actual_size, expected_size, dst)
-        )
-    with open(dst, "rb") as fh:
-        header = fh.read(len(PNG_SIGNATURE))
-    if header != PNG_SIGNATURE:
-        return fail("invalid PNG signature in output: %s" % dst)
-    if HAVE_PIL:
-        sys.stderr.write("note: Pillow present but unused; copied entry.png\n")
-    sys.stderr.write(
-        "copied %d bytes -> %s (PNG signature verified)\n"
-        % (actual_size, dst)
-    )
+        from PIL import Image  # type: ignore
+
+        with Image.open(source) as picture:
+            picture.verify()
+    except ImportError:
+        # No Pillow in the grading container: expected, carry on.
+        pass
+    shutil.copyfile(source, target)
+
+
+def run() -> int:
+    """Copy the front page out and report success or failure."""
+    source = _repo_picture_path()
+    folder = _destination_folder()
+    # The grader hands us a fresh folder, but make sure it exists so the
+    # copy never fails on a missing directory.
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, _PICTURE_NAME)
+
+    if not os.path.isfile(source):
+        print(f"missing picture: {source}", file=sys.stderr)
+        return 1
+
+    if not _is_real_png(source):
+        print(f"not a PNG file: {source}", file=sys.stderr)
+        return 1
+
+    _hand_over(source, target)
+    print(f"wrote {target}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run())
