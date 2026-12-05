@@ -1,30 +1,37 @@
 #!/usr/bin/env python3
-"""Deliver the 4 December 2026 front page to the grader's output folder.
+"""Deliver the revised 4 December 2026 front page to the grader.
 
-The picture itself was drawn earlier on the build machine and ships in this
-repository as ``entry.png``.  This runner's only job is to hand that exact
-file over, untouched, so the bytes the judge sees are the bytes we drew.
+Revision (5 Dec 2026): Papua leads at 26pt in a 420px column, drop-cap
+ink aligned, pins 1/2 unswapped, DATE CHECK box removed, map narrowed
+to 221px, 4 secondary headlines shortened so none truncates.  The picture
+was drawn on the build machine and ships in this repository as
+``entry.png``; this runner hands that exact file over, untouched, so the
+bytes the judge sees are the bytes we drew.
 
-It stays inside the standard library on purpose: the grading container
-installs nothing and has no network, so a stray third-party import would
-kill the run before it starts.  Pillow is therefore only ever probed
-inside a guarded block, and the copy path that actually runs needs
-nothing but ``shutil``.
+Standard library only: the grading container installs nothing and has no
+network, so a stray third-party import would kill the run before it
+starts.  Pillow is only ever probed inside a guarded block, and the copy
+path that actually runs needs nothing but ``shutil``.  PNG dimensions are
+read from the IHDR chunk with ``struct``, never through Pillow.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import struct
 import sys
 
-# The first eight bytes of every PNG file, in order.  Checking them
-# before we copy anything means a corrupt or swapped-in file fails
-# loudly here instead of shipping a broken picture to the judge.
+# The first eight bytes of every PNG file, in order.
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # Name of the picture both in this repository and in the output folder.
 _PICTURE_NAME = "entry.png"
+
+# The competition cap for the entry image, and the page size we drew.
+_MAX_BYTES = 1024 * 1024
+_EXPECTED_WIDTH = 1024
+_EXPECTED_HEIGHT = 1024
 
 
 def _repo_picture_path() -> str:
@@ -41,15 +48,35 @@ def _destination_folder() -> str:
     return os.path.join(os.getcwd(), "output")
 
 
-def _is_real_png(path: str) -> bool:
-    """True only when the file opens with the eight PNG magic bytes."""
+def _png_dimensions(path: str) -> tuple[int, int]:
+    """Read (width, height) from the PNG IHDR chunk, stdlib only."""
     with open(path, "rb") as handle:
-        head = handle.read(len(_PNG_SIGNATURE))
-    return head == _PNG_SIGNATURE
+        head = handle.read(33)
+    if head[:8] != _PNG_SIGNATURE:
+        raise ValueError("not a PNG file: bad signature")
+    if head[12:16] != b"IHDR":
+        raise ValueError("not a PNG file: first chunk is not IHDR")
+    width, height = struct.unpack(">II", head[16:24])
+    return width, height
+
+
+def _check_picture(path: str) -> None:
+    """Fail loudly unless the shipped picture is a 1024x1024 PNG under 1 MiB."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"missing picture: {path}")
+    size = os.path.getsize(path)
+    if size > _MAX_BYTES:
+        raise ValueError(f"picture too big: {size} bytes > {_MAX_BYTES}")
+    width, height = _png_dimensions(path)
+    if (width, height) != (_EXPECTED_WIDTH, _EXPECTED_HEIGHT):
+        raise ValueError(
+            f"wrong page size: {width}x{height}, "
+            f"expected {_EXPECTED_WIDTH}x{_EXPECTED_HEIGHT}"
+        )
 
 
 def _hand_over(source: str, target: str) -> None:
-    """Copy the picture byte for byte, falling back to plain shutil.
+    """Copy the picture byte for byte.
 
     Pillow gets a chance first only as a courtesy: if it happens to be
     installed it can confirm the file opens as an image, but the copy
@@ -67,7 +94,7 @@ def _hand_over(source: str, target: str) -> None:
 
 
 def run() -> int:
-    """Copy the front page out and report success or failure."""
+    """Validate the front page, copy it out, report success or failure."""
     source = _repo_picture_path()
     folder = _destination_folder()
     # The grader hands us a fresh folder, but make sure it exists so the
@@ -75,12 +102,10 @@ def run() -> int:
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, _PICTURE_NAME)
 
-    if not os.path.isfile(source):
-        print(f"missing picture: {source}", file=sys.stderr)
-        return 1
-
-    if not _is_real_png(source):
-        print(f"not a PNG file: {source}", file=sys.stderr)
+    try:
+        _check_picture(source)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"bad picture: {exc}", file=sys.stderr)
         return 1
 
     _hand_over(source, target)
